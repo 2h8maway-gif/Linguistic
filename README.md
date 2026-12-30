@@ -1,19 +1,23 @@
 # 语导背诵卡 · Introduction to Linguistics
 
-南昌大学英语本科《语言学导论》标蓝问题背诵卡，共 165 道（Lecture 1–15）。
+南昌大学英语本科《语言学导论》复习系统，以老师讲义《本科语导》165 道标蓝问题为首要依据。
+在线链接：https://2h8maway-gif.github.io/Linguistic/
 
-## 功能
-- 板块一「背诵记忆」：165 道标蓝题双语卡片，关键词提示、忘记了进薄弱卡 / 掌握了进已掌握、再背一遍、按 Lecture 筛选、搜索
-- 板块二「模拟题」：共 231 题，按考试 Section I–VIII 出题（填空 35 / 选择 45 / 判断 40 / 定义 45 / 语音描写 26 / 构词法 18 / 句法分析 12 / 命题分析 10），165 个知识点在 I–IV 中各出现一次；客观题自动判分，主观题看参考答案自评，错题进错题本可单独重做，各 Section 有正确率统计
-- 进度保存在浏览器 localStorage；手机友好，离线打开 `index.html` 也能用
+> 制作不易请勿私自转载 · 感谢配合 · 祝各位高分通过
 
-## 上传到 GitHub Pages（拿到公开链接）
-1. 登录 GitHub，新建一个公开仓库，例如 `linguistics-memorize`。
-2. 把本文件夹里的 `index.html`（和这个 `README.md`）上传到仓库根目录：
-   - 网页上传：仓库页面 → Add file → Upload files → 拖入文件 → Commit changes。
-   - 或用 git：`git init && git add . && git commit -m "语导背诵卡" && git branch -M main && git remote add origin https://github.com/你的用户名/linguistics-memorize.git && git push -u origin main`
-3. 打开仓库 Settings → Pages → Source 选 `Deploy from a branch`，Branch 选 `main` / `(root)`，保存。
-4. 等一两分钟，页面会给出链接：`https://你的用户名.github.io/linguistics-memorize/`
-5. 把这个链接发给同学即可；手机浏览器打开后可「添加到主屏幕」当 App 用。
+## 内容与数量
+- 板块一「背诵记忆」：165 道必背卡（Lecture 1–15，与讲义标蓝题逐一对应），中英双语/纯英文/纯中文切换，关键词提示，忘记了进薄弱卡 / 掌握了进已掌握，再背一遍，按 Lecture 筛选，搜索
+  - ⭐高频（79）/ ⚠易错（54）为复习优先级参考（依据提纲反复考点整理），**不是老师公布的官方考试范围**
+  - 🎯 未掌握优先：薄弱卡在前、未标记其次、已掌握最后
+  - 与讲义有出入处在答案面附「课件讲义原文 + 说明」，争议内容标注「课件考试口径」与「补充学术说明」
+- 板块二「模拟题」：共 243 题
+  - Section I 填空/术语 35 / II 选择 45 / III 判断 40 / IV 定义 45 / V 语音描写 26 / VI 构词法 18 / VII 句法分析 12 / VIII 命题分析 10（以上 231 题源自 165 必背知识点）
+  - Section IX 拓展知识 12（E232–E243，史/流派/汉语/教学，**非 165 必背**，题面与解析均标注「拓展知识」）
+  - 填空判分容忍大小写、标点、连字符、单复数、英美拼写（-ise/-ize）及同义表达
+  - 选择题每个错误选项附「为什么错」中英解释；主观题参考答案标 🎯 得分点 Keywords
+  - Section V–VIII 附 ✍ 答题模板；错题进错题本可单独重做；🎯 未掌握优先（错题→未做→已答对）
+  - Lecture 小测：按 Lecture 1–15 筛选该章模拟题做小型综合测试
+  - 各 Section 正确率统计；进度保存在浏览器 localStorage，手机友好，离线打开 `index.html` 也能用
 
-> 注意：GitHub Pages 链接是公开的，任何人有链接都能看。只放自己整理的背诵要点，不要上传整本教材或课件原文件。
+## 更新方式
+内容更新后推送到 GitHub 仓库 `2h8maway-gif/Linguistic` 的 main 分支，同学刷新同一链接即是新版，各自进度不清零。
