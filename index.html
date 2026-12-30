@@ -97,6 +97,15 @@ footer .creditline{display:block;margin-bottom:6px;font-size:12.5px;color:var(--
 .bmlist{display:none;flex-wrap:wrap;gap:8px;margin-bottom:12px;align-items:center;font-size:13px;color:var(--muted)}
 .bmlist.show{display:flex}
 .bmchip{padding:6px 12px;border:1px solid #e8cf9a;border-radius:99px;background:#fdf6e9;font-size:13px;cursor:pointer;color:var(--ink)}
+.syncbox{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-top:22px}
+.syncbox h2{font-size:16px;margin:0 0 6px}
+.syncbox p{color:var(--muted);font-size:13px;line-height:1.7;margin:0 0 10px}
+.syncbox textarea{width:100%;min-height:74px;padding:12px;border:1px solid var(--line);border-radius:12px;font-size:13px;line-height:1.5;background:#fff;color:var(--ink);word-break:break-all;resize:vertical}
+.syncbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.syncbtns button{flex:1;min-width:104px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--paper);font-size:14px;cursor:pointer;color:var(--ink)}
+.syncbtns button.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+.syncmsg{font-size:13px;line-height:1.6;margin-top:10px;color:var(--muted)}
+.syncmsg.ok{color:var(--green)}.syncmsg.bad{color:var(--red)}
 </style>
 </head>
 <body>
@@ -168,6 +177,17 @@ footer .creditline{display:block;margin-bottom:6px;font-size:12.5px;color:var(--
 <button id="eNext">下一题 →</button>
 </div>
 </div>
+<section class="syncbox" id="syncBox">
+<h2>🔄 进度同步码（换设备搬进度）</h2>
+<p>在旧设备点「生成同步码」并复制，再到新设备打开本页、粘贴到下面，点「导入同步码」。背诵标记、模拟题/错题本、书签和语言偏好会一起搬过去。导入会覆盖当前设备已有进度，请确认后再导入。</p>
+<textarea id="syncCode" placeholder="同步码会生成在这里；导入时把同步码粘贴到这里" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+<div class="syncbtns">
+<button id="syncExport" class="primary">生成同步码</button>
+<button id="syncCopy">一键复制</button>
+<button id="syncImport">导入同步码</button>
+</div>
+<div class="syncmsg" id="syncMsg"></div>
+</section>
 <footer><span class="creditline">制作不易请勿私自转载 · 感谢配合 · 祝各位高分通过</span>进度保存在本机浏览器 · <button class="reset" id="resetBtn">清空进度</button></footer>
 </main>
 <div class="watermark">制作不易请勿私自转载 · 祝各位高分通过</div>
@@ -752,6 +772,143 @@ $('eBmBtn').onclick=function(){
 };
 restoreExamBookmark();
 if(bookmark.board==='exam')setBoard('exam');
+
+/* ---------- 进度同步码：导出/导入（不改原有存储键结构） ---------- */
+function syncMsg(t,cls){var el=$('syncMsg');if(el){el.textContent=t;el.className='syncmsg '+(cls||'')}}
+function syncChecksum(str){var h=2166136261;for(var j=0;j<str.length;j++){h^=str.charCodeAt(j);h=Math.imul(h,16777619)}return ('0000000'+(h>>>0).toString(16)).slice(-8)}
+function b64urlEncode(str){
+  var bytes=new TextEncoder().encode(str),bin='';
+  for(var j=0;j<bytes.length;j+=8192)bin+=String.fromCharCode.apply(null,bytes.subarray(j,j+8192));
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+function b64urlDecode(str){
+  str=str.replace(/-/g,'+').replace(/_/g,'/');while(str.length%4)str+='=';
+  var bin=atob(str),bytes=new Uint8Array(bin.length);
+  for(var j=0;j<bin.length;j++)bytes[j]=bin.charCodeAt(j);
+  return new TextDecoder().decode(bytes);
+}
+function bitsToHex(arr){
+  var hex='';
+  for(var j=0;j<arr.length;j+=4){
+    var v=0;for(var k=0;k<4;k++)if(arr[j+k])v|=1<<(3-k);
+    hex+=v.toString(16);
+  }
+  return hex;
+}
+function hexToBits(hex,n){
+  var out=[];
+  for(var j=0;j<n;j++){
+    var v=parseInt(hex[Math.floor(j/4)],16);
+    out.push(!!(v&(1<<(3-(j%4)))));
+  }
+  return out;
+}
+function buildSyncPayload(){
+  var yes=[],no=[],j;
+  for(j=0;j<CARDS.length;j++){yes.push(marks[CARDS[j].id]==='yes');no.push(marks[CARDS[j].id]==='no')}
+  var cor=[],wro=[],wb=[],extra={};
+  for(j=0;j<EXAM.length;j++){
+    var q=EXAM[j],r=examState[q.id]||{};
+    cor.push(r.status==='correct');wro.push(r.status==='wrong');wb.push(!!r.inWrong);
+    var ex={};
+    if(r.choice!==undefined&&r.choice!==null)ex.c=r.choice;
+    if(r.input)ex.i=String(r.input);
+    if(Object.keys(ex).length)extra[j]=ex;
+  }
+  var bm={marks:bookmark.marks||[],examMarks:bookmark.examMarks||[],board:bookmark.board||'memo'};
+  if(bookmark.memo)bm.memo={id:bookmark.memo.id,mode:bookmark.memo.mode,lec:bookmark.memo.lec||0,search:bookmark.memo.search||''};
+  if(bookmark.exam)bm.exam={id:bookmark.exam.id,sec:bookmark.exam.sec||0,mode:bookmark.exam.mode||'all',lec:bookmark.exam.lec||0};
+  return {v:1,m:[bitsToHex(yes),bitsToHex(no)],e:[bitsToHex(cor),bitsToHex(wro),bitsToHex(wb)],x:extra,b:bm,l:lang};
+}
+function makeSyncCode(){
+  var json=JSON.stringify(buildSyncPayload());
+  return 'LING1.'+b64urlEncode(json)+'.'+syncChecksum(json);
+}
+function parseSyncCode(code){
+  code=String(code||'').replace(/\s+/g,'');
+  var parts=code.split('.');
+  if(parts.length!==3||parts[0]!=='LING1')throw new Error('格式不对');
+  var json=b64urlDecode(parts[1]);
+  if(syncChecksum(json)!==parts[2].toLowerCase())throw new Error('校验失败，同步码可能复制不完整');
+  var d=JSON.parse(json);
+  if(!d||d.v!==1||!Array.isArray(d.m)||!Array.isArray(d.e))throw new Error('版本不支持');
+  var mLen=Math.ceil(CARDS.length/4),eLen=Math.ceil(EXAM.length/4);
+  if(d.m.length!==2||d.m[0].length!==mLen||d.m[1].length!==mLen||/[^0-9a-f]/.test(d.m[0]+d.m[1]))throw new Error('背诵数据损坏');
+  if(d.e.length!==3||d.e[0].length!==eLen||d.e[1].length!==eLen||d.e[2].length!==eLen||/[^0-9a-f]/.test(d.e[0]+d.e[1]+d.e[2]))throw new Error('模拟题数据损坏');
+  if(d.x&&typeof d.x!=='object')throw new Error('模拟题数据损坏');
+  if(d.b&&typeof d.b!=='object')throw new Error('书签数据损坏');
+  return d;
+}
+function applySyncPayload(d){
+  var yes=hexToBits(d.m[0],CARDS.length),no=hexToBits(d.m[1],CARDS.length);
+  var cor=hexToBits(d.e[0],EXAM.length),wro=hexToBits(d.e[1],EXAM.length),wb=hexToBits(d.e[2],EXAM.length);
+  var newMarks={},j;
+  for(j=0;j<CARDS.length;j++){
+    if(yes[j])newMarks[CARDS[j].id]='yes';
+    else if(no[j])newMarks[CARDS[j].id]='no';
+  }
+  var newExam={};
+  for(j=0;j<EXAM.length;j++){
+    var status=cor[j]?'correct':(wro[j]?'wrong':'todo');
+    var inWrong=wb[j];
+    var ex=(d.x&&d.x[j])||{};
+    if(status!=='todo'||inWrong||ex.c!==undefined||ex.i){
+      var r={status:status,inWrong:inWrong};
+      if(ex.c!==undefined)r.choice=ex.c;
+      if(ex.i)r.input=String(ex.i);
+      newExam[EXAM[j].id]=r;
+    }
+  }
+  var newBookmark=(d.b&&typeof d.b==='object')?d.b:{};
+  if(!Array.isArray(newBookmark.marks))newBookmark.marks=[];
+  if(!Array.isArray(newBookmark.examMarks))newBookmark.examMarks=[];
+  newBookmark.marks=newBookmark.marks.filter(function(id){return byId(id)});
+  newBookmark.examMarks=newBookmark.examMarks.filter(function(id){return eById(id)});
+  var newLang=(d.l==='en'||d.l==='zh'||d.l==='bi')?d.l:'bi';
+  marks=newMarks;examState=newExam;bookmark=newBookmark;lang=newLang;
+  storeSet(KEY,JSON.stringify(marks));
+  storeSet(EKEY,JSON.stringify(examState));
+  storeSet(BMKEY,JSON.stringify(bookmark));
+  storeSet('ling-lang',lang);
+  var seg=document.querySelectorAll('#langSeg button');
+  for(j=0;j<seg.length;j++)seg[j].className=seg[j].getAttribute('data-lang')===lang?'on':'';
+  idx=0;eIdx=0;roundDone=false;
+  restoreMemo();restoreExamBookmark();
+  render();
+  if(bookmark.board==='exam')setBoard('exam');else{setBoard('memo');renderExam()}
+}
+function copySyncCode(){
+  var ta=$('syncCode');
+  if(!ta.value)ta.value=makeSyncCode();
+  ta.focus();ta.select();
+  try{ta.setSelectionRange(0,ta.value.length)}catch(e){}
+  function done(){syncMsg('✅ 同步码已复制，去另一台设备粘贴导入吧。','ok')}
+  function fallback(){
+    var ok=false;try{ok=document.execCommand('copy')}catch(e){}
+    if(ok)done();else syncMsg('同步码已生成并选中，请长按/右键手动复制。','');
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(ta.value).then(done,fallback);
+  }else fallback();
+}
+$('syncExport').onclick=function(){
+  try{
+    var code=makeSyncCode();
+    $('syncCode').value=code;
+    syncMsg('✅ 同步码已生成（'+code.length+' 字符）。点「一键复制」，再到另一台设备粘贴导入。','ok');
+  }catch(e){syncMsg('生成失败：'+e.message,'bad')}
+};
+$('syncCopy').onclick=function(){try{copySyncCode()}catch(e){syncMsg('复制失败，请手动选中同步码复制。','bad')}};
+$('syncImport').onclick=function(){
+  var d;
+  try{d=parseSyncCode($('syncCode').value)}
+  catch(e){syncMsg('❌ 导入失败：'+e.message+'。当前进度没有被覆盖。','bad');return}
+  if(!window.confirm('导入同步码会覆盖当前设备已有的背诵、模拟题、错题本和书签进度，确定导入吗？')){syncMsg('已取消导入，当前进度未改动。','');return}
+  try{
+    applySyncPayload(d);
+    syncMsg('✅ 导入成功，进度已同步到这台设备。','ok');
+  }catch(e){syncMsg('❌ 导入失败：'+e.message,'bad')}
+};
 </script>
 </body>
 </html>
