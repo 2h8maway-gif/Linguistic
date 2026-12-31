@@ -198,17 +198,72 @@ var KEY='linguistics-memorize-v1';
 function storeGet(k){try{return window.localStorage.getItem(k)}catch(e){return null}}
 function storeSet(k,v){try{window.localStorage.setItem(k,v)}catch(e){}}
 function storeDel(k){try{window.localStorage.removeItem(k)}catch(e){}}
+/* ---------- 多标签页合并保存：只写入本标签页改动的记录，不整份覆盖其他标签页的进度 ---------- */
+function cloneObj(o){try{return JSON.parse(JSON.stringify(o))}catch(e){return{}}}
+function readObjKey(k){try{var o=JSON.parse(storeGet(k)||'{}');return (o&&typeof o==='object'&&!Array.isArray(o))?o:{}}catch(e){return{}}}
+var lastMarks=null,lastExam=null,lastBookmark=null,suppressPosSave=false;
+function mergeRecordSave(key,current,last){
+  var stored=readObjKey(key),merged=cloneObj(stored),keys={},k;
+  for(k in (last||{}))keys[k]=1;
+  for(k in (current||{}))keys[k]=1;
+  for(k in keys){
+    if(JSON.stringify((current||{})[k])!==JSON.stringify((last||{})[k])){
+      if(k in current)merged[k]=cloneObj(current[k]);else delete merged[k];
+    }
+  }
+  if(JSON.stringify(merged)!==JSON.stringify(stored))storeSet(key,JSON.stringify(merged));
+  return merged;
+}
+function marksSave(force){
+  if(force){storeSet(KEY,JSON.stringify(marks));lastMarks=cloneObj(marks);return}
+  marks=mergeRecordSave(KEY,marks,lastMarks);lastMarks=cloneObj(marks);
+}
+function validFrozenIds(entry,sig,lookup){
+  if(!entry||entry.sig!==sig||!Array.isArray(entry.ids))return null;
+  var seen={},ids=[],j,id;
+  for(j=0;j<entry.ids.length;j++){id=entry.ids[j];if(lookup(id)&&!seen[id]){seen[id]=1;ids.push(id)}}
+  return ids.length?ids:null;
+}
 /* ---------- 书签/续背：上次背到哪里（独立新键，不动旧进度键） ---------- */
 var BMKEY='linguistics-bookmark-v1';
 var bookmark={};
 try{bookmark=JSON.parse(storeGet(BMKEY)||'{}')||{}}catch(e){bookmark={}}
 if(!bookmark.marks)bookmark.marks=[];
 if(!bookmark.examMarks)bookmark.examMarks=[];
-function bmSave(){storeSet(BMKEY,JSON.stringify(bookmark))}
+function bmSave(force){
+  if(force){storeSet(BMKEY,JSON.stringify(bookmark));lastBookmark=cloneObj(bookmark);return}
+  var stored=readObjKey(BMKEY),merged=cloneObj(stored),last=lastBookmark||{},k;
+  ['marks','examMarks'].forEach(function(f){
+    var latest=Array.isArray(merged[f])?merged[f]:[];
+    var before=Array.isArray(last[f])?last[f]:[];
+    var now=Array.isArray(bookmark[f])?bookmark[f]:[];
+    var removed=before.filter(function(id){return now.indexOf(id)<0});
+    var added=now.filter(function(id){return before.indexOf(id)<0});
+    merged[f]=latest.filter(function(id){return removed.indexOf(id)<0})
+      .concat(added.filter(function(id){return latest.indexOf(id)<0}));
+  });
+  for(k in bookmark){
+    if(k==='marks'||k==='examMarks')continue;
+    if(JSON.stringify(bookmark[k]||null)!==JSON.stringify(last[k]||null))merged[k]=cloneObj(bookmark[k]);
+  }
+  for(k in last){
+    if(k==='marks'||k==='examMarks')continue;
+    if(!(k in bookmark)&&JSON.stringify(last[k]||null)!=='null')delete merged[k];
+  }
+  if(JSON.stringify(merged)!==JSON.stringify(stored))storeSet(BMKEY,JSON.stringify(merged));
+  bookmark=merged;
+  if(!Array.isArray(bookmark.marks))bookmark.marks=[];
+  if(!Array.isArray(bookmark.examMarks))bookmark.examMarks=[];
+  lastBookmark=cloneObj(bookmark);
+}
+lastBookmark=cloneObj(bookmark);
 var memoResumePending=null,eResumePending=null;
 var MODE_NAMES={all:'全部',weak:'薄弱卡',known:'已掌握',new:'未标记',hot:'⭐只看高频',trap:'⚠只看易错',weakfirst:'🎯未掌握优先'};
 function saveMemoPos(c,list){
-  bookmark.memo={id:c.id,mode:mode,lec:parseInt($('lecSel').value,10)||0,search:$('search').value||'',pos:idx+1,total:list.length,ts:Date.now()};
+  if(suppressPosSave)return;
+  var lec=parseInt($('lecSel').value,10)||0,search=$('search').value||'',old=bookmark.memo||{};
+  if(old.id===c.id&&old.mode===mode&&old.lec===lec&&old.search===search)return;
+  bookmark.memo={id:c.id,mode:mode,lec:lec,search:search,pos:idx+1,total:list.length,ts:Date.now()};
   bmSave();
 }
 function renderBmList(){
@@ -241,7 +296,12 @@ function restoreMemo(){
   if(m.search)$('search').value=m.search;
   var list=pool(),found=-1;
   for(var k=0;k<list.length;k++)if(list[k].id===m.id)found=k;
-  if(found>=0){idx=found;memoResumePending={id:m.id,pos:found+1,total:list.length,mode:mode,lec:m.lec||0}}
+  if(found>=0&&frozenMemoFresh&&mode==='weakfirst'&&marks[m.id]==='yes'){
+    // 旧版没有持久化本轮顺序：已掌握的卡重排后落到末尾，别把人困在最后一张，
+    // 落到第一张还没掌握的卡上继续背。
+    for(var k2=0;k2<list.length;k2++){if(marks[list[k2].id]!=='yes'){found=k2;break}}
+  }
+  if(found>=0){idx=found;memoResumePending={id:list[found].id,pos:found+1,total:list.length,mode:mode,lec:m.lec||0}}
   else{idx=0;memoResumePending={missing:true,id:m.id}}
 }
 function showMemoResume(){
@@ -254,6 +314,9 @@ function showMemoResume(){
   bar.className='resumebar show';
 }
 function saveExamPos(q,list){
+  if(suppressPosSave)return;
+  var old=bookmark.exam||{};
+  if(old.id===q.id&&old.sec===eSec&&old.mode===eMode&&old.lec===eLec)return;
   bookmark.exam={id:q.id,sec:eSec,mode:eMode,lec:eLec,pos:eIdx+1,total:list.length,ts:Date.now()};
   bmSave();
 }
@@ -288,7 +351,10 @@ function restoreExamBookmark(){
   eSec=m.sec||0;eMode=m.mode||'all';eLec=m.lec||0;syncExamChips();
   var list=ePool(),found=-1;
   for(var k=0;k<list.length;k++)if(list[k].id===m.id)found=k;
-  if(found>=0){eIdx=found;eResumePending={id:m.id,pos:found+1,total:list.length}}
+  if(found>=0&&frozenExamFresh&&eMode==='weakfirst'&&eRec(m.id).status==='correct'&&!eRec(m.id).inWrong){
+    for(var k2=0;k2<list.length;k2++){var r2=eRec(list[k2].id);if(r2.inWrong||r2.status==='todo'){found=k2;break}}
+  }
+  if(found>=0){eIdx=found;eResumePending={id:list[found].id,pos:found+1,total:list.length}}
   else{eIdx=0;eResumePending={missing:true,id:m.id}}
 }
 function showExamResume(){
@@ -302,6 +368,7 @@ function showExamResume(){
 }
 var marks={};
 try{marks=JSON.parse(storeGet(KEY)||'{}')||{}}catch(e){marks={}}
+lastMarks=cloneObj(marks);
 var lang=storeGet('ling-lang')||'bi';
 if(lang!=='en'&&lang!=='zh')lang='bi';
 var HOT={1:1,2:1,5:1,9:1,11:1,12:1,13:1,14:1,15:1,19:1,22:1,24:1,26:1,27:1,28:1,29:1,32:1,33:1,39:1,40:1,41:1,42:1,50:1,51:1,54:1,55:1,56:1,57:1,60:1,66:1,70:1,77:1,78:1,79:1,80:1,81:1,83:1,84:1,88:1,89:1,90:1,91:1,93:1,98:1,99:1,100:1,101:1,103:1,104:1,105:1,108:1,116:1,117:1,118:1,122:1,123:1,124:1,125:1,126:1,127:1,132:1,133:1,134:1,135:1,137:1,139:1,140:1,141:1,143:1,145:1,146:1,148:1,151:1,154:1,155:1,157:1,163:1,164:1,165:1},TRAP={12:1,13:1,16:1,24:1,32:1,33:1,41:1,42:1,50:1,51:1,52:1,54:1,55:1,57:1,59:1,60:1,63:1,66:1,79:1,80:1,81:1,83:1,89:1,90:1,91:1,93:1,103:1,104:1,105:1,108:1,116:1,117:1,118:1,120:1,124:1,125:1,126:1,127:1,132:1,133:1,134:1,135:1,139:1,142:1,143:1,144:1,146:1,148:1,151:1,154:1,157:1,163:1,164:1,165:1};
@@ -316,7 +383,21 @@ for(i=0;i<CARDS.length;i++){if(!seenLec[CARDS[i].lecture]){seenLec[CARDS[i].lect
 lectures.sort(function(a,b){return a-b});
 for(i=0;i<lectures.length;i++){var o=document.createElement('option');o.value=lectures[i];var cnt=0;for(var q=0;q<CARDS.length;q++)if(CARDS[q].lecture===lectures[i])cnt++;o.textContent='Lecture '+lectures[i]+' · '+(LEC_TITLES[lectures[i]]||'')+'（'+cnt+'题）';$('lecSel').appendChild(o)}
 function byId(id){for(var j=0;j<CARDS.length;j++)if(CARDS[j].id===id)return CARDS[j];return null}
+var frozenMemo=null,frozenMemoFresh=false;
+function memoSig(){return JSON.stringify([mode,parseInt($('lecSel').value,10)||0,$('search').value||'',order.join(',')])}
+function clearFrozenMemo(){frozenMemo=null;if(bookmark.frozenMemo){delete bookmark.frozenMemo;bmSave()}}
 function pool(){
+  var sig=memoSig();
+  if(frozenMemo&&frozenMemo.sig===sig){frozenMemoFresh=false;return frozenMemo.ids.map(function(id){return byId(id)}).filter(Boolean)}
+  var persisted=validFrozenIds(bookmark.frozenMemo,sig,byId);
+  if(persisted){frozenMemo={sig:sig,ids:persisted};frozenMemoFresh=false;return persisted.map(function(id){return byId(id)})}
+  var out=computePool();
+  frozenMemo={sig:sig,ids:out.map(function(c){return c.id})};
+  frozenMemoFresh=true;
+  if(!suppressPosSave){bookmark.frozenMemo={sig:sig,ids:frozenMemo.ids.slice()};bmSave()}
+  return out;
+}
+function computePool(){
   var lec=parseInt($('lecSel').value,10)||0;
   var kw=$('search').value.replace(/^\s+|\s+$/g,'').toLowerCase();
   var out=[];
@@ -335,10 +416,12 @@ function pool(){
     out.push(c);
   }
   if(mode==='weakfirst'){
+    var posInOrder={};
+    for(var p=0;p<order.length;p++)posInOrder[order[p]]=p;
     out.sort(function(a,b){
       var ra=marks[a.id]==='no'?0:(marks[a.id]?2:1);
       var rb=marks[b.id]==='no'?0:(marks[b.id]?2:1);
-      return ra-rb;
+      return (ra-rb)||(posInOrder[a.id]-posInOrder[b.id]);
     });
   }
   return out;
@@ -355,8 +438,8 @@ function hintHtml(c,level){
   return '<div class="hl">提示 · 更多关键词</div>'+kws+(zhs?'<br>中文线索：'+zhs:'')+'<br><span style="color:#8a7f6d;font-size:13px">能串起来吗？实在想不起来再看答案</span>';
 }
 /* ---------- 渲染 ---------- */
-function render(){
-  var list=pool(),known=0,unknown=0,j;
+function updateMemoStats(){
+  var known=0,unknown=0,j;
   for(j=0;j<CARDS.length;j++){
     if(marks[CARDS[j].id]==='yes')known++;
     if(marks[CARDS[j].id]==='no')unknown++;
@@ -366,6 +449,10 @@ function render(){
   $('sUnknown').textContent=unknown;
   $('sLeft').textContent=CARDS.length-known-unknown;
   $('barFill').style.width=(CARDS.length?known/CARDS.length*100:0)+'%';
+  return {known:known,unknown:unknown};
+}
+function render(){
+  var list=pool(),st=updateMemoStats(),known=st.known,unknown=st.unknown;
   if(roundDone){
     $('stage').innerHTML='<div class="donebox"><h2>这一轮背完啦 🎉</h2><p>已掌握 '+known+' 题 · 薄弱卡 '+unknown+' 题 · 未标记 '+(CARDS.length-known-unknown)+' 题<br>想再刷一遍，还是专攻薄弱卡？</p><div class="row">'
       +'<button class="primary" onclick="restartRound(\'same\')">↻ 再背一遍</button>'
@@ -427,18 +514,18 @@ function setMode(m){
   for(var j=0;j<btns.length;j++)btns[j].className='chip mode'+(btns[j].getAttribute('data-mode')===m?' on':'');
 }
 function restartRound(m){
+  clearFrozenMemo();
   if(m&&m!=='same')setMode(m);else{idx=0;roundDone=false}
   if(m==='all'||m==='weak'||m==='known'){$('lecSel').value='0';$('search').value=''}
   render();
 }
 function markCard(v){
   var list=pool();if(!list.length)return;
+  if(idx<0)idx=0;if(idx>list.length-1)idx=list.length-1;
   var cur=list[idx],wasLast=(idx>=list.length-1);
-  marks[cur.id]=v;storeSet(KEY,JSON.stringify(marks));
-  var nl=pool(),stillIn=false,j;
-  for(j=0;j<nl.length;j++)if(nl[j].id===cur.id)stillIn=true;
-  if(wasLast){roundDone=true}
-  else if(stillIn){idx++}
+  marks[cur.id]=v;marksSave();
+  // 本轮顺序已冻结：标记后当前卡不消失、不重排，下一张就是原来紧跟的那张
+  if(wasLast){roundDone=true}else{idx++}
   render();
 }
 $('btnYes').onclick=function(){markCard('yes')};
@@ -455,13 +542,13 @@ $('lecSel').onchange=function(){idx=0;roundDone=false;render()};
 $('search').oninput=function(){idx=0;roundDone=false;render()};
 var modeBtns=document.querySelectorAll('.chip.mode');
 for(i=0;i<modeBtns.length;i++){(function(b){b.onclick=function(){setMode(b.getAttribute('data-mode'));render()}})(modeBtns[i])}
-$('againBtn').onclick=function(){idx=0;roundDone=false;render()};
+$('againBtn').onclick=function(){clearFrozenMemo();idx=0;roundDone=false;render()};
 $('shuffleBtn').onclick=function(){
   for(var j=order.length-1;j>0;j--){var k=Math.floor(Math.random()*(j+1));var t=order[j];order[j]=order[k];order[k]=t}
   idx=0;roundDone=false;render();
 };
 $('resetBtn').onclick=function(){
-  if(window.confirm('确定清空全部背诵进度吗？')){marks={};storeDel(KEY);idx=0;roundDone=false;render()}
+  if(window.confirm('确定清空全部背诵进度吗？')){marks={};marksSave(true);clearFrozenMemo();idx=0;roundDone=false;render()}
 };
 document.addEventListener('keydown',function(e){
   if(board!=='memo')return;
@@ -492,13 +579,37 @@ var SEC_NAMES={1:'Section I · 填空/术语',2:'Section II · 选择题',3:'Sec
 var EKEY='linguistics-exam-v1';
 var examState={};
 try{examState=JSON.parse(storeGet(EKEY)||'{}')||{}}catch(e){examState={}}
+lastExam=cloneObj(examState);
 var board='memo',eSec=0,eMode='all',eIdx=0,eOrder=[],eSel=null,eShowRef=false,ei,eLec=0;
 var CARDLEC={};for(ei=0;ei<CARDS.length;ei++)CARDLEC[CARDS[ei].id]=CARDS[ei].lecture;
 for(ei=0;ei<EXAM.length;ei++)eOrder.push(EXAM[ei].id);
 function eById(id){for(var j=0;j<EXAM.length;j++)if(EXAM[j].id===id)return EXAM[j];return null}
-function eSave(){storeSet(EKEY,JSON.stringify(examState))}
+function eSave(force){
+  if(force){storeSet(EKEY,JSON.stringify(examState));lastExam=cloneObj(examState);return}
+  examState=mergeRecordSave(EKEY,examState,lastExam);lastExam=cloneObj(examState);
+}
+var eRedoIds={}; // 正在重做的题：原记录保留到提交新答案为止
+function eEffectiveRec(q){
+  var r=eRec(q.id);
+  if(eRedoIds[q.id])return {status:'todo',inWrong:r.inWrong};
+  return r;
+}
 function eRec(id){return examState[id]||{status:'todo',inWrong:false}}
+var frozenExam=null,frozenExamFresh=false;
+function examSig(){return JSON.stringify([eSec,eMode,eLec,eOrder.join(',')])}
+function clearFrozenExam(){frozenExam=null;if(bookmark.frozenExam){delete bookmark.frozenExam;bmSave()}}
 function ePool(){
+  var sig=examSig();
+  if(frozenExam&&frozenExam.sig===sig){frozenExamFresh=false;return frozenExam.ids.map(function(id){return eById(id)}).filter(Boolean)}
+  var persisted=validFrozenIds(bookmark.frozenExam,sig,eById);
+  if(persisted){frozenExam={sig:sig,ids:persisted};frozenExamFresh=false;return persisted.map(function(id){return eById(id)})}
+  var out=computeEPool();
+  frozenExam={sig:sig,ids:out.map(function(q){return q.id})};
+  frozenExamFresh=true;
+  if(!suppressPosSave){bookmark.frozenExam={sig:sig,ids:frozenExam.ids.slice()};bmSave()}
+  return out;
+}
+function computeEPool(){
   var out=[];
   for(var j=0;j<eOrder.length;j++){
     var q=eById(eOrder[j]);if(!q)continue;
@@ -510,11 +621,13 @@ function ePool(){
     out.push(q);
   }
   if(eMode==='weakfirst'){
+    var posInOrder={};
+    for(var p=0;p<eOrder.length;p++)posInOrder[eOrder[p]]=p;
     out.sort(function(a,b){
       var ra=eRec(a.id),rb=eRec(b.id);
       var ka=ra.inWrong?0:(ra.status==='todo'?1:2);
       var kb=rb.inWrong?0:(rb.status==='todo'?1:2);
-      return ka-kb;
+      return (ka-kb)||(posInOrder[a.id]-posInOrder[b.id]);
     });
   }
   return out;
@@ -629,10 +742,10 @@ function feedbackHtml(q,r){
     if(wl.length)extra+='\n'+wl.join('\n');
   }
   var zh=(lang==='en')?'':'<div class="zh">'+esc(q.refZh)+'</div>';
-  var en=(lang==='zh')?'':esc(ansLine+q.refEn+extra);
-  return '<div class="feedback '+(r.status==='todo'?'ok':(ok?'ok':'bad'))+'"><b>'+head+'</b>\n'+en+zh+'</div>';
+  var en=(lang==='zh')?'':esc(q.refEn);
+  return '<div class="feedback '+(r.status==='todo'?'ok':(ok?'ok':'bad'))+'"><b>'+head+'</b>\n'+esc(ansLine)+(en?en+'\n':'')+esc(extra)+zh+'</div>';
 }
-function renderExam(){
+function updateExamStats(){
   var done=0,right=0,wrongBook=0,j;
   for(j=0;j<EXAM.length;j++){
     var r=eRec(EXAM[j].id);
@@ -646,6 +759,9 @@ function renderExam(){
   $('eWrong').textContent=wrongBook;
   $('eBar').style.width=(EXAM.length?done/EXAM.length*100:0)+'%';
   $('secStats').innerHTML=eStatsHtml();
+}
+function renderExam(){
+  updateExamStats();
   var list=ePool();
   eSel=null;eShowRef=false;
   if(!list.length){
@@ -654,7 +770,7 @@ function renderExam(){
     $('ePos').textContent='';return;
   }
   if(eIdx<0)eIdx=0;if(eIdx>list.length-1)eIdx=list.length-1;
-  var q=list[eIdx],rec=eRec(q.id);
+  var q=list[eIdx],rec=eEffectiveRec(q);
   var html='<div class="examcard"><span class="tag">'+SEC_NAMES[q.sec]+(q.sec===9?' · 拓展知识（非165必背）':(q.src?' · 源自 Q'+q.src+' · Lecture '+CARDLEC[q.src]:''))+(rec.inWrong?' · 错题本':'')+'</span>';
   html+='<div class="examstem">'+esc(q.stem)+'</div>';
   if(q.stemZh&&lang!=='en')html+='<div class="qzh">'+esc(q.stemZh)+'</div>';
@@ -692,7 +808,7 @@ function renderExam(){
   /* bind */
   var opts=document.querySelectorAll('.opt');
   for(j=0;j<opts.length;j++){(function(b){b.onclick=function(){
-    if(eRec(q.id).status!=='todo')return;
+    if(eEffectiveRec(q).status!=='todo')return;
     for(var k=0;k<opts.length;k++)opts[k].className='opt';
     b.className='opt sel';
     if(b.getAttribute('data-opt')!==null)eSel=parseInt(b.getAttribute('data-opt'),10);
@@ -706,20 +822,21 @@ function renderExam(){
   if(refBtn)refBtn.onclick=function(){
     eShowRef=true;
     var box=$('eRefBox');
-    if(box)box.innerHTML=feedbackHtml(q,eRec(q.id));
+    if(box)box.innerHTML=feedbackHtml(q,eEffectiveRec(q));
   };
   var sy=$('eSelfYes'),sn=$('eSelfNo');
   if(sy)sy.onclick=function(){gradeExam(q,true)};
   if(sn)sn.onclick=function(){gradeExam(q,false)};
   var redo=$('eRedoOne');
   if(redo)redo.onclick=function(){
-    var r=eRec(q.id);r.status='todo';r.choice=null;r.input='';
-    examState[q.id]=r;eSave();renderExam();
+    eRedoIds[q.id]=1; // 原作答记录先保留，提交新答案才替换；不答离开记录不变
+    renderExam();
   };
   var nx=$('eNext2');
   if(nx)nx.onclick=function(){eIdx++;renderExam()};
 }
 function gradeExam(q,correct,choice,input){
+  delete eRedoIds[q.id];
   var r=eRec(q.id);
   r.status=correct?'correct':'wrong';
   r.inWrong=!correct;
@@ -745,27 +862,24 @@ $('eShuffle').onclick=function(){
   eIdx=0;renderExam();
 };
 $('eRedoWrong').onclick=function(){
-  var n=0;
-  for(var j=0;j<EXAM.length;j++){
-    var r=eRec(EXAM[j].id);
-    if(r.inWrong){r.status='todo';r.choice=null;r.input='';examState[EXAM[j].id]=r;n++}
-  }
-  eSave();
-  if(!n){window.alert('错题本是空的，没有可重做的错题 🎉');return}
-  eMode='wrong';eSec=0;eIdx=0;
-  for(var k=0;k<emodeBtns.length;k++)emodeBtns[k].className='chip emode'+(emodeBtns[k].getAttribute('data-emode')==='wrong'?' on':'');
-  var secBtns=document.querySelectorAll('.chip.sec');
-  for(var m=0;m<secBtns.length;m++)secBtns[m].className='chip sec'+(secBtns[m].getAttribute('data-sec')==='0'?' on':'');
+  var ids=[];
+  for(var j=0;j<EXAM.length;j++){if(eRec(EXAM[j].id).inWrong)ids.push(EXAM[j].id)}
+  if(!ids.length){window.alert('错题本是空的，没有可重做的错题 🎉');return}
+  eRedoIds={};
+  for(var j2=0;j2<ids.length;j2++)eRedoIds[ids[j2]]=1; // 原记录保留到逐题提交新答案
+  eMode='wrong';eSec=0;eLec=0;eIdx=0;
+  syncExamChips();
+  clearFrozenExam();
   renderExam();
 };
 $('eRedoAll').onclick=function(){
   if(window.confirm('确定全部模拟题重新做吗？做题记录和错题本会清空。')){
-    examState={};eSave();eIdx=0;renderExam();
+    examState={};eSave(true);eRedoIds={};clearFrozenExam();eIdx=0;renderExam();
   }
 };
 $('eBmBtn').onclick=function(){
   var list=ePool();if(!list.length)return;
-  var q=list[eIdx];if(!q)return;
+  var q=list[Math.min(Math.max(eIdx,0),list.length-1)];if(!q)return;
   var p=bookmark.examMarks.indexOf(q.id);
   if(p>=0)bookmark.examMarks.splice(p,1);else bookmark.examMarks.push(q.id);
   bmSave();updateEBmBtn(q);renderEBmList();
@@ -773,6 +887,34 @@ $('eBmBtn').onclick=function(){
 restoreExamBookmark();
 if(bookmark.board==='exam')setBoard('exam');
 
+/* ---------- 其他标签页进度变化时同步到本页 ---------- */
+window.addEventListener('storage',function(e){
+  if(!e.key)return;
+  var changed=false;
+  if(e.key===KEY){marks=readObjKey(KEY);lastMarks=cloneObj(marks);changed=true}
+  else if(e.key===EKEY){examState=readObjKey(EKEY);lastExam=cloneObj(examState);changed=true}
+  else if(e.key===BMKEY){
+    bookmark=readObjKey(BMKEY);
+    if(!Array.isArray(bookmark.marks))bookmark.marks=[];
+    if(!Array.isArray(bookmark.examMarks))bookmark.examMarks=[];
+    lastBookmark=cloneObj(bookmark);
+    frozenMemo=null;frozenExam=null;changed=true;
+  }
+  else if(e.key==='ling-lang'){
+    var nl=storeGet('ling-lang');lang=(nl==='en'||nl==='zh')?nl:'bi';
+    var seg=document.querySelectorAll('#langSeg button');
+    for(var j=0;j<seg.length;j++)seg[j].className=seg[j].getAttribute('data-lang')===lang?'on':'';
+    changed=true;
+  }
+  if(!changed)return;
+  var ae=document.activeElement;
+  if(ae&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName))return; // 正在输入时不重渲染，状态已更新，下次保存会合并
+  suppressPosSave=true;
+  try{
+    if(board==='exam'){renderExam();updateMemoStats()}
+    else{render();updateExamStats()}
+  }finally{suppressPosSave=false}
+});
 /* ---------- 进度同步码：导出/导入（不改原有存储键结构） ---------- */
 function syncMsg(t,cls){var el=$('syncMsg');if(el){el.textContent=t;el.className='syncmsg '+(cls||'')}}
 function syncChecksum(str){var h=2166136261;for(var j=0;j<str.length;j++){h^=str.charCodeAt(j);h=Math.imul(h,16777619)}return ('0000000'+(h>>>0).toString(16)).slice(-8)}
@@ -816,9 +958,11 @@ function buildSyncPayload(){
     if(Object.keys(ex).length)extra[j]=ex;
   }
   var bm={marks:bookmark.marks||[],examMarks:bookmark.examMarks||[],board:bookmark.board||'memo'};
+  if(bookmark.frozenMemo)bm.frozenMemo=bookmark.frozenMemo;
+  if(bookmark.frozenExam)bm.frozenExam=bookmark.frozenExam;
   if(bookmark.memo)bm.memo={id:bookmark.memo.id,mode:bookmark.memo.mode,lec:bookmark.memo.lec||0,search:bookmark.memo.search||''};
   if(bookmark.exam)bm.exam={id:bookmark.exam.id,sec:bookmark.exam.sec||0,mode:bookmark.exam.mode||'all',lec:bookmark.exam.lec||0};
-  return {v:1,m:[bitsToHex(yes),bitsToHex(no)],e:[bitsToHex(cor),bitsToHex(wro),bitsToHex(wb)],x:extra,b:bm,l:lang};
+  return {v:1,m:[bitsToHex(yes),bitsToHex(no)],e:[bitsToHex(cor),bitsToHex(wro),bitsToHex(wb)],x:extra,b:bm,l:lang,o:[order.slice(),eOrder.slice()]};
 }
 function makeSyncCode(){
   var json=JSON.stringify(buildSyncPayload());
@@ -866,9 +1010,20 @@ function applySyncPayload(d){
   newBookmark.examMarks=newBookmark.examMarks.filter(function(id){return eById(id)});
   var newLang=(d.l==='en'||d.l==='zh'||d.l==='bi')?d.l:'bi';
   marks=newMarks;examState=newExam;bookmark=newBookmark;lang=newLang;
-  storeSet(KEY,JSON.stringify(marks));
-  storeSet(EKEY,JSON.stringify(examState));
-  storeSet(BMKEY,JSON.stringify(bookmark));
+  if(d.o&&Array.isArray(d.o[0])&&Array.isArray(d.o[1])){
+    var seenO={},newOrder=[];
+    d.o[0].forEach(function(id){if(byId(id)&&!seenO[id]){seenO[id]=1;newOrder.push(id)}});
+    CARDS.forEach(function(c){if(!seenO[c.id])newOrder.push(c.id)});
+    if(newOrder.length===CARDS.length)order=newOrder;
+    var seenE={},newEOrder=[];
+    d.o[1].forEach(function(id){if(eById(id)&&!seenE[id]){seenE[id]=1;newEOrder.push(id)}});
+    EXAM.forEach(function(q){if(!seenE[q.id])newEOrder.push(q.id)});
+    if(newEOrder.length===EXAM.length)eOrder=newEOrder;
+  }
+  frozenMemo=null;frozenExam=null;eRedoIds={};
+  storeSet(KEY,JSON.stringify(marks));lastMarks=cloneObj(marks);
+  storeSet(EKEY,JSON.stringify(examState));lastExam=cloneObj(examState);
+  storeSet(BMKEY,JSON.stringify(bookmark));lastBookmark=cloneObj(bookmark);
   storeSet('ling-lang',lang);
   var seg=document.querySelectorAll('#langSeg button');
   for(j=0;j<seg.length;j++)seg[j].className=seg[j].getAttribute('data-lang')===lang?'on':'';
